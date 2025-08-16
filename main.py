@@ -5,7 +5,9 @@ import re
 from pathlib import Path
 
 def parse_size_from_filename(filename: str):
-    #Извлекает размер изображения (width, height) из имени файла вида *_w<width>h<height>_*.raw
+    """
+    Извлекает размер изображения (width, height) из имени файла вида *_w<width>h<height>_*.raw
+    """
     match = re.search(r"_w(\d+)h(\d+)_", filename)
     if not match:
         raise ValueError(f"Не удалось определить размер из имени файла: {filename}")
@@ -13,7 +15,7 @@ def parse_size_from_filename(filename: str):
     return width, height
 
 def load_raw_12bit_color(path, width, height, bayer_pattern=cv2.COLOR_BayerBG2BGR):
-    #Загрузка 12-битного цветного RAW (Bayer).
+    """Загрузка 12-битного цветного RAW (Bayer) и преобразование в 16-бит RGB."""
     data = np.fromfile(path, dtype=np.uint16)
     if data.size != width * height:
         raise ValueError(f"{path}: ожидал {width*height} пикселей, получил {data.size}")
@@ -23,19 +25,19 @@ def load_raw_12bit_color(path, width, height, bayer_pattern=cv2.COLOR_BayerBG2BG
     # 12 бит → 16 бит (сдвигаем влево, чтобы занять всё 16-битное слово)
     raw_norm = np.clip(raw_image, 0, 4095) << 4
 
-    # демозаика (Bayer → RGB)
-    rgb = cv2.cvtColor(raw_norm, bayer_pattern)
+    # демозаика (Bayer → RGB, 16-бит)
+    rgb16 = cv2.cvtColor(raw_norm, bayer_pattern)
 
-    # в 8-бит (0–255)
-    img_8bit = cv2.convertScaleAbs(rgb, alpha=(255.0/65535.0))
-    return img_8bit
+    return rgb16  # dtype=uint16
 
 def crop_two_objects(img, padding=20):
-    #Находит 2 объекта и обрезает минимальный bbox вокруг них с отступом.
+    """Находит 2 объекта и обрезает минимальный bbox вокруг них с отступом."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    _, thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
-    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    # для 16-битного изображения порог надо нормализовать
+    _, thresh = cv2.threshold(gray, 0, 65535, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+    contours, _ = cv2.findContours((thresh > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return img
 
@@ -53,22 +55,22 @@ def crop_two_objects(img, padding=20):
 
     return img[y_min:y_max, x_min:x_max]
 
-def process_raw_to_jpg(raw_path, output_full, output_cropped, padding=20, bayer_pattern=cv2.COLOR_BayerBG2BGR):
+def process_raw_to_png(raw_path, output_full, output_cropped, padding=20, bayer_pattern=cv2.COLOR_BayerBG2BGR):
     width, height = parse_size_from_filename(os.path.basename(raw_path))
-    img = load_raw_12bit_color(raw_path, width, height, bayer_pattern=bayer_pattern)
+    img16 = load_raw_12bit_color(raw_path, width, height, bayer_pattern=bayer_pattern)
 
-    # сохраняем полное изображение
-    cv2.imwrite(output_full, img)
+    # сохраняем полное изображение (16-бит PNG)
+    cv2.imwrite(output_full, img16)
 
     # сохраняем обрезанное
-    cropped = crop_two_objects(img, padding=padding)
+    cropped = crop_two_objects(img16, padding=padding)
     cv2.imwrite(output_cropped, cropped)
 
 def process_folder(input_folder, output_folder="results", padding=20, bayer_pattern=cv2.COLOR_BayerBG2BGR):
     """
     Обрабатывает все .raw файлы в папке:
-    - необрезанные сохраняет в results_full/
-    - обрезанные сохраняет в results_cropped/
+    - необрезанные сохраняет в results/full/
+    - обрезанные сохраняет в results/cropped/
     """
     input_path = Path(input_folder)
     out_full = Path(output_folder) / "full"
@@ -83,11 +85,11 @@ def process_folder(input_folder, output_folder="results", padding=20, bayer_patt
         return
 
     for raw_file in raw_files:
-        out_file_full = out_full / (raw_file.stem + ".jpg")
-        out_file_cropped = out_cropped / (raw_file.stem + ".jpg")
+        out_file_full = out_full / (raw_file.stem + ".png")
+        out_file_cropped = out_cropped / (raw_file.stem + ".png")
 
         try:
-            process_raw_to_jpg(
+            process_raw_to_png(
                 str(raw_file),
                 str(out_file_full),
                 str(out_file_cropped),
@@ -98,5 +100,5 @@ def process_folder(input_folder, output_folder="results", padding=20, bayer_patt
         except Exception as e:
             print(f"[ERROR] {raw_file.name}: {e}")
 
-# Пример использования
-process_folder("raw_images", "results", padding=20, bayer_pattern=cv2.COLOR_BayerBG2BGR)
+# Пример использования:
+process_folder("raw_images", "results", padding=20)
